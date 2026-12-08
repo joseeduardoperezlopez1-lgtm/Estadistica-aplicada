@@ -1,0 +1,335 @@
+---
+title: "Remesas en México: ¿qué estados dependen más de ellas?"
+subtitle: "Proyecto final · Estadística Aplicada · Licenciatura en Economía Industrial"
+author:
+  - Victor Arturo Alva Torres
+  - José Eduardo Pérez
+lang: es
+format:
+  html:
+    code-fold: true
+    code-summary: "Ver código"
+    toc: true
+    toc-title: "Contenido"
+    df-print: kable
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(knitr)
+
+# Colores neutros para todo el documento (uno por región)
+colores_region <- c("Tradicional" = "#3D4650", "Centro" = "#8E99A3",
+                    "Sur-Sureste" = "#B8A88A", "Norte" = "#8B5E3C")
+theme_set(theme_minimal(base_size = 12))
+```
+
+## 1. Pregunta y datos
+
+**Pregunta:** ¿cuánto reciben de remesas por habitante los estados de México, y es igual en todas las regiones del país?
+
+Las **remesas** son el dinero que los migrantes (casi todos en Estados Unidos) envían a sus familias en México. Comparar el total por estado sería injusto, porque los estados grandes siempre reciben más; por eso usamos **remesas por habitante**: dólares al año por cada persona que vive en el estado.
+
+**Datos:**
+
+- Remesas por estado: Banco de México (cuadro CE100), en millones de dólares, sumando los 4 trimestres de cada año.
+- Población por estado: CONAPO (proyecciones a mitad de año).
+- Regiones: la clasificación de **regiones migratorias de CONAPO**. La región **Tradicional** (Zacatecas, Michoacán, Guanajuato, Jalisco, etc.) es la que tiene más de 100 años mandando migrantes a Estados Unidos.
+
+Cada fila es un estado (32 en total). La variable principal es `remesas_pc_2025`.
+
+```{r}
+datos <- read.csv("data/remesas_estados.csv", encoding = "UTF-8")
+datos$region <- factor(datos$region, levels = c("Tradicional", "Centro", "Sur-Sureste", "Norte"))
+
+head(datos[, c("entidad", "region", "remesas_2025", "poblacion_2025", "remesas_pc_2025")])
+```
+
+`remesas_2025` está en millones de dólares y `remesas_pc_2025` en dólares por persona al año.
+
+::: callout-note
+**Una aclaración:** los 32 estados no son una muestra al azar, son todos los estados. Aun así aplicamos los métodos de inferencia pensando que cada estado es una observación del "proceso" que genera las remesas, como se hizo en clase con el trabajo de gasto en alimentos.
+:::
+
+## 2. Análisis exploratorio
+
+### Resumen numérico
+
+```{r}
+x <- datos$remesas_pc_2025
+n <- length(x)
+
+resumen <- data.frame(
+  n = n, Media = mean(x), Mediana = median(x), Desv_estandar = sd(x),
+  Minimo = min(x), Maximo = max(x), CV_porcentaje = 100 * sd(x) / mean(x)
+)
+kable(resumen, digits = 1)
+```
+
+En promedio, un estado recibe **`r round(mean(x))` dólares por habitante al año**. La media es mayor que la mediana (`r round(median(x))`), señal de que hay unos pocos estados con valores muy altos que jalan el promedio hacia arriba. El coeficiente de variación (`r round(100 * sd(x) / mean(x))`%) indica que la diferencia entre estados es grande.
+
+### ¿Quién recibe más y quién menos?
+
+```{r}
+#| fig-height: 7
+ggplot(datos, aes(x = remesas_pc_2025, y = reorder(entidad, remesas_pc_2025), fill = region)) +
+  geom_col() +
+  scale_fill_manual(values = colores_region) +
+  labs(x = "Dólares por habitante (2025)", y = NULL, fill = "Región")
+```
+
+`r datos$entidad[which.max(x)]` recibe `r round(max(x))` dólares por persona y `r datos$entidad[which.min(x)]` solo `r round(min(x))`: unas `r round(max(x) / min(x))` veces menos. Los primeros lugares son casi todos de la región Tradicional. **Guanajuato** ocupa el lugar `r rank(-x)[datos$entidad == "Guanajuato"]` con `r round(x[datos$entidad == "Guanajuato"])` dólares por habitante.
+
+### Mapa
+
+```{r}
+#| fig-height: 5.5
+mapa <- read.csv("data/mapa_estados.csv")
+mapa <- merge(mapa, datos[, c("cve_ent", "remesas_pc_2025")], by = "cve_ent")
+
+ggplot(mapa, aes(long, lat, group = grupo, fill = remesas_pc_2025)) +
+  geom_polygon(colour = "white", linewidth = 0.2) +
+  coord_quickmap() +
+  scale_fill_gradient(low = "#EDEAE4", high = "#2F3A45", name = "Dólares por\nhabitante") +
+  theme_void() +
+  labs(title = "Remesas por habitante, 2025")
+```
+
+El mapa deja ver el patrón: las zonas más oscuras son el centro-occidente (la región Tradicional) y Guerrero y Oaxaca, mientras que el norte y la península de Yucatán reciben poco.
+
+### Forma de la distribución
+
+```{r}
+ggplot(datos, aes(x = remesas_pc_2025)) +
+  geom_histogram(bins = 8, fill = "#C9C5BD", colour = "white") +
+  labs(x = "Dólares por habitante (2025)", y = "Número de estados")
+```
+
+La distribución está **cargada a la izquierda con cola hacia la derecha** (asimetría positiva): muchos estados reciben poco y unos cuantos reciben mucho. Por eso en la sección 4 la modelamos con una distribución **lognormal** y no con una normal.
+
+## 3. Estimación puntual
+
+Un **estimador** es una fórmula que usa los datos para aproximar un valor desconocido de la población (un **parámetro**). Aquí estimamos la media $\mu$ y la varianza $\sigma^2$ de las remesas por habitante.
+
+- Para la media usamos $\bar{X}$, que es **insesgado**: en promedio le atina a $\mu$.
+- Para la varianza hay dos fórmulas: dividir entre $n-1$ ($S^2$) o entre $n$ ($\hat\sigma^2$).
+
+```{r}
+media <- mean(x)
+var_n_menos_1 <- sum((x - media)^2) / (n - 1)   # S^2, insesgado
+var_n         <- sum((x - media)^2) / n         # sesgado
+
+kable(data.frame(
+  Estimador = c("Media (X barra)", "Varianza entre n - 1 (S²)", "Varianza entre n"),
+  Valor = c(media, var_n_menos_1, var_n)
+), digits = 1)
+```
+
+La varianza entre $n$ siempre sale más chica, porque subestima la varianza real: es un estimador **sesgado**. Su sesgo es $-\sigma^2/n$; con $n = 32$ subestima alrededor de `r round(100 / n, 1)`%. Pero conforme $n$ crece ese sesgo tiende a cero, así que es **asintóticamente insesgado**. Por eso en la práctica se usa $S^2$.
+
+## 4. Ajuste de una distribución: momentos y máxima verosimilitud
+
+Como los datos tienen cola a la derecha, suponemos que siguen una **lognormal**: si $X$ es lognormal, entonces $\ln(X)$ es normal con parámetros $\mu$ y $\sigma^2$. Estimamos esos dos parámetros con los dos métodos vistos en clase.
+
+**Método de momentos:** igualamos la media y la varianza de los datos con las fórmulas teóricas de la lognormal y despejamos:
+
+$$\hat\sigma^2 = \ln\left(1 + \frac{s^2}{\bar{x}^2}\right), \qquad \hat\mu = \ln(\bar{x}) - \frac{\hat\sigma^2}{2}$$
+
+**Máxima verosimilitud:** buscamos los parámetros con los que los datos observados son más probables. Para la lognormal el resultado es sencillo: la media y la varianza (entre $n$) de los logaritmos.
+
+$$\hat\mu = \frac{1}{n}\sum \ln x_i, \qquad \hat\sigma^2 = \frac{1}{n}\sum (\ln x_i - \hat\mu)^2$$
+
+```{r}
+# Momentos (usando la varianza entre n, como pide el método)
+sigma2_mom <- log(1 + var_n / media^2)
+mu_mom     <- log(media) - sigma2_mom / 2
+
+# Máxima verosimilitud
+mu_mv     <- mean(log(x))
+sigma2_mv <- mean((log(x) - mu_mv)^2)
+
+kable(data.frame(
+  Metodo = c("Momentos", "Máxima verosimilitud"),
+  mu = c(mu_mom, mu_mv),
+  sigma = sqrt(c(sigma2_mom, sigma2_mv)),
+  Media_implicada = exp(c(mu_mom, mu_mv) + c(sigma2_mom, sigma2_mv) / 2)
+), digits = 3)
+```
+
+La última columna convierte los parámetros a dólares: es la media que predice cada modelo, $e^{\mu + \sigma^2/2}$. Los dos métodos dan resultados parecidos. Momentos reproduce exactamente la media de los datos, porque así está construido; máxima verosimilitud se ajusta mejor a la forma completa de la distribución.
+
+```{r}
+ggplot(datos, aes(x = remesas_pc_2025)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 8, fill = "#C9C5BD", colour = "white") +
+  stat_function(fun = dlnorm, args = list(meanlog = mu_mom, sdlog = sqrt(sigma2_mom)),
+                aes(colour = "Momentos"), linewidth = 1) +
+  stat_function(fun = dlnorm, args = list(meanlog = mu_mv, sdlog = sqrt(sigma2_mv)),
+                aes(colour = "Máxima verosimilitud"), linewidth = 1, linetype = "dashed") +
+  scale_colour_manual(values = c("Momentos" = "#3D4650", "Máxima verosimilitud" = "#8B5E3C")) +
+  labs(x = "Dólares por habitante (2025)", y = "Densidad", colour = NULL) +
+  theme(legend.position = "bottom")
+```
+
+Las dos curvas siguen bien la forma del histograma. Con el modelo de máxima verosimilitud podemos calcular, por ejemplo, la probabilidad de que un estado reciba más de 800 dólares por habitante:
+
+```{r}
+p_800 <- 1 - plnorm(800, meanlog = mu_mv, sdlog = sqrt(sigma2_mv))
+p_800
+```
+
+El modelo da `r round(100 * p_800, 1)`%, y en los datos `r sum(x > 800)` de 32 estados (`r round(100 * mean(x > 800), 1)`%) pasan de 800 dólares. Es una aproximación razonable para un modelo de solo dos parámetros.
+
+## 5. Intervalo de confianza
+
+Un **intervalo de confianza al 95%** es un rango construido de tal forma que, si repitiéramos el estudio muchas veces, el 95% de los intervalos contendría la media verdadera. Como no conocemos $\sigma$, usamos la distribución $t$ de Student con $n - 1$ grados de libertad:
+
+$$\bar{x} \pm t_{0.975,\, n-1} \cdot \frac{s}{\sqrt{n}}$$
+
+```{r}
+t_tablas <- qt(0.975, df = n - 1)
+error    <- t_tablas * sd(x) / sqrt(n)
+ic_media <- c(media - error, media + error)
+
+kable(data.frame(t_tablas = t_tablas, Media = media,
+                 Limite_inferior = ic_media[1], Limite_superior = ic_media[2]), digits = 2)
+```
+
+Con 95% de confianza, el promedio de remesas por habitante está entre **`r round(ic_media[1])` y `r round(ic_media[2])` dólares al año**. Ojo con la interpretación: el 95% no es la probabilidad de que la media esté en este intervalo en particular; habla del método, que acierta 95 de cada 100 veces.
+
+## 6. Prueba de hipótesis: ¿bajaron las remesas en 2025?
+
+En 2025 las remesas totales bajaron respecto a 2024. Queremos saber si la caída por habitante es **estadísticamente significativa** o si pudo ser casualidad.
+
+Como comparamos **al mismo estado en dos años**, usamos una **prueba t pareada**: trabajamos con la diferencia $d = 2025 - 2024$ de cada estado.
+
+- $H_0: \mu_d = 0$ (no hubo cambio)
+- $H_1: \mu_d < 0$ (bajaron)
+- Nivel de significancia: $\alpha = 0.05$
+
+```{r}
+d <- datos$remesas_pc_2025 - datos$remesas_pc_2024
+
+t_calc  <- mean(d) / (sd(d) / sqrt(n))
+t_crit  <- qt(0.05, df = n - 1)        # prueba de una cola (izquierda)
+p_valor <- pt(t_calc, df = n - 1)
+
+kable(data.frame(Diferencia_media = mean(d), t_calculada = t_calc,
+                 t_critica = t_crit, p_valor = p_valor), digits = 4)
+```
+
+```{r}
+# Comprobación con la función de R
+t.test(datos$remesas_pc_2025, datos$remesas_pc_2024, paired = TRUE, alternative = "less")$p.value
+```
+
+En promedio, cada estado recibió `r round(abs(mean(d)), 1)` dólares por habitante `r if (mean(d) < 0) "menos" else "más"` que en 2024. `r if (p_valor < 0.05) paste0("Como el valor p (", signif(p_valor, 3), ") es menor que 0.05 y la t calculada (", round(t_calc, 2), ") cae a la izquierda de la t crítica (", round(t_crit, 2), "), **se rechaza** $H_0$: la caída sí es estadísticamente significativa.") else paste0("Como el valor p (", signif(p_valor, 3), ") es mayor que 0.05, **no se rechaza** $H_0$: no hay evidencia suficiente de una caída. Esto no demuestra que no hayan bajado; solo dice que la diferencia no es lo bastante grande frente a la variación entre estados.")`
+
+`r sum(d < 0)` de los 32 estados recibieron menos por habitante en 2025.
+
+## 7. ANOVA: ¿todas las regiones reciben lo mismo?
+
+El **análisis de varianza (ANOVA) de un factor** compara las medias de varios grupos a la vez. Aquí el factor es la región migratoria (4 grupos).
+
+- $H_0: \mu_{Tradicional} = \mu_{Centro} = \mu_{Sur\text{-}Sureste} = \mu_{Norte}$
+- $H_1:$ al menos una región tiene una media distinta
+
+```{r}
+datos |>
+  group_by(Region = region) |>
+  summarise(Estados = n(), Media = mean(remesas_pc_2025), Desv_estandar = sd(remesas_pc_2025)) |>
+  kable(digits = 1)
+```
+
+```{r}
+ggplot(datos, aes(x = region, y = remesas_pc_2025, fill = region)) +
+  geom_boxplot(alpha = 0.8, show.legend = FALSE) +
+  geom_jitter(width = 0.1, size = 1.8, alpha = 0.6, show.legend = FALSE) +
+  scale_fill_manual(values = colores_region) +
+  labs(x = NULL, y = "Dólares por habitante (2025)")
+```
+
+La idea del ANOVA es separar la variación total en dos partes: la que hay **entre regiones** ($SSB$) y la que hay **dentro de cada región** ($SSW$). Si la variación entre regiones es grande comparada con la de dentro, el estadístico $F$ sale grande y concluimos que las regiones sí son diferentes.
+
+$$F = \frac{SSB / (k-1)}{SSW / (n-k)}$$
+
+**Detalle importante:** el ANOVA supone datos normales, y en la sección 4 vimos que las remesas por habitante son **lognormales**. Por eso hacemos el ANOVA con el **logaritmo** de la variable, que sí es normal. Si se hace con los dólares directos, los residuos no pasan la prueba de normalidad (p = `r round(shapiro.test(residuals(aov(remesas_pc_2025 ~ region, data = datos)))$p.value, 3)`).
+
+```{r}
+datos$log_remesas <- log(datos$remesas_pc_2025)
+
+modelo_anova <- aov(log_remesas ~ region, data = datos)
+summary(modelo_anova)
+```
+
+```{r}
+k <- nlevels(datos$region)
+F_tablas <- qf(0.95, k - 1, n - k)
+F_tablas
+```
+
+```{r}
+#| echo: false
+tabla_anova <- summary(modelo_anova)[[1]]
+F_calc <- tabla_anova[1, "F value"]
+p_anova <- tabla_anova[1, "Pr(>F)"]
+```
+
+La $F$ calculada es `r round(F_calc, 2)`, mucho mayor que la de tablas (`r round(F_tablas, 2)`), y el valor p es `r format(round(p_anova, 5), scientific = FALSE)`, muy por debajo de 0.05. **Se rechaza $H_0$**: las regiones no reciben lo mismo.
+
+### Verificación de supuestos
+
+El ANOVA pide que los residuos sean aproximadamente **normales** y que las regiones tengan **varianzas parecidas**.
+
+```{r}
+shapiro.test(residuals(modelo_anova))$p.value   # normalidad de los residuos
+bartlett.test(log_remesas ~ region, data = datos)$p.value   # varianzas iguales
+```
+
+```{r}
+#| echo: false
+p_shapiro <- shapiro.test(residuals(modelo_anova))$p.value
+p_bartlett <- bartlett.test(log_remesas ~ region, data = datos)$p.value
+```
+
+- Normalidad: p = `r round(p_shapiro, 3)`, `r if (p_shapiro > 0.05) "no se rechaza; los residuos se pueden considerar normales" else "se rechaza; hay que tomar el resultado con cautela"`.
+- Varianzas iguales: p = `r round(p_bartlett, 3)`, `r if (p_bartlett > 0.05) "no se rechaza; las varianzas son parecidas" else "se rechaza; las varianzas son distintas, así que hay que tomar el resultado con cautela"`.
+
+### ¿Cuáles regiones son diferentes? (Tukey)
+
+Rechazar $H_0$ solo dice que **al menos una** región es distinta, no cuáles. Para eso usamos la prueba de **Tukey**, que compara todas las parejas.
+
+Como trabajamos con logaritmos, la diferencia se lee mejor como **razón**: $e^{\text{diferencia}}$ dice cuántas veces recibe una región lo que recibe la otra. Por ejemplo, una razón de 0.35 significa "recibe el 35%".
+
+```{r}
+tukey <- TukeyHSD(modelo_anova)$region
+kable(data.frame(Comparacion = rownames(tukey),
+                 Razon = exp(tukey[, "diff"]),
+                 p_ajustado = tukey[, "p adj"],
+                 Significativa = ifelse(tukey[, "p adj"] < 0.05, "Sí", "No"), row.names = NULL),
+      digits = 3)
+```
+
+```{r}
+#| echo: false
+razon <- function(par) round(exp(tukey[par, "diff"]), 2)
+```
+
+El resultado forma **dos bloques**:
+
+- **Reciben mucho:** Tradicional y Centro. Entre ellas la diferencia no es significativa.
+- **Reciben poco:** Norte y Sur-Sureste. Entre ellas tampoco hay diferencia significativa.
+
+Todas las comparaciones entre un bloque y otro sí son significativas. Por ejemplo, el Norte recibe por habitante apenas `r razon("Norte-Tradicional")` veces lo que la región Tradicional (alrededor del `r round(100 * razon("Norte-Tradicional"))`%).
+
+## 8. Conclusiones
+
+1. **Las remesas están muy concentradas.** `r datos$entidad[which.max(x)]` recibe `r round(max(x) / min(x))` veces más por habitante que `r datos$entidad[which.min(x)]`. La distribución tiene cola a la derecha y se ajusta bien con una lognormal, y los métodos de momentos y máxima verosimilitud dan estimaciones parecidas.
+2. **La región importa.** El ANOVA confirma que las regiones no reciben lo mismo, y Tukey separa al país en dos bloques: la región Tradicional (donde está Guanajuato) y el Centro reciben mucho; el Norte y el Sur-Sureste, poco. Para los estados del primer bloque, las remesas son una fuente de ingreso muy importante para los hogares.
+3. **En 2025 las remesas bajaron.** El total nacional pasó de `r format(round(sum(datos$remesas_2024)), big.mark = ",")` a `r format(round(sum(datos$remesas_2025)), big.mark = ",")` millones de dólares, y la prueba pareada `r if (p_valor < 0.05) "confirma que la caída por habitante es significativa" else "no alcanza a confirmar que la caída por habitante sea significativa"`. Si la tendencia sigue, los estados de la región Tradicional serían los más afectados.
+
+**Limitaciones:** son solo 32 estados y es toda la población, no una muestra; los datos de Banxico son preliminares; y el análisis solo compara 2024 con 2025, así que no dice nada sobre tendencias de largo plazo.

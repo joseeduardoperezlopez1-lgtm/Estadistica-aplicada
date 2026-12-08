@@ -1,0 +1,24 @@
+FUENTES DE LOS DATOS (descargados el 5 de diciembre de 2026)
+
+remesas_estados.csv  -> base lista para el análisis (32 entidades)
+  cve_ent            clave INEGI de la entidad
+  entidad, abrev     nombre y abreviatura
+  region             región migratoria de CONAPO: Tradicional, Norte, Centro, Sur-Sureste
+  remesas_2024/2025  ingresos por remesas en el año, millones de dólares (suma de 4 trimestres)
+  poblacion_2024/25  población a mitad de año
+  remesas_pc_2024/25 remesas por habitante, dólares por persona al año
+
+1. Remesas: Banco de México, Sistema de Información Económica (SIE),
+   cuadro CE100 "Ingresos por remesas, distribución por entidad federativa",
+   trimestral, millones de dólares. Archivo original: banxico_CE100_remesas.xlsx
+   https://www.banxico.org.mx/SieInternet/consultarDirectorioInternetAction.do?sector=1&accion=consultarCuadro&idCuadro=CE100&locale=es
+   Nota de Banxico: cifras preliminares, sujetas a revisión.
+
+2. Población: CONAPO, Proyecciones de la Población de México y de las Entidades
+   Federativas 2020-2070 (población a mitad de año, archivo 0_Pob_Mitad_1950_2070.xlsx).
+   https://www.gob.mx/conapo/documentos/bases-de-datos-de-la-conciliacion-demografica-1950-a-2019-y-proyecciones-de-la-poblacion-de-mexico-2020-a-2070
+
+3. Regiones migratorias: clasificación de CONAPO usada en el Anuario de Migración y Remesas.
+
+mapa_estados.csv -> contornos de los 32 estados (long, lat) para dibujar el mapa con geom_polygon.
+   Origen: https://raw.githubusercontent.com/angelnmara/geojson/master/mexicoHigh.json
